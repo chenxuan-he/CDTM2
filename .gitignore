@@ -1,0 +1,122 @@
+# =============================================================================
+# CDTM Project .gitignore
+# =============================================================================
+
+# Development and temporary files
+demo.R
+push.sh
+pull.sh
+acc_*
+model*.sh
+__*
+.DS_Store
+CDTM.Rproj
+
+# Data files (keep only essential ones)
+*.csv
+!data_cut_conf_filtered_by_bert.csv
+!data_cut_journal.csv
+!data_raw.csv
+!pre_analysis/publication_counts.csv
+!pre_analysis/publication_impact_factor_trends.csv
+
+# Results and outputs (keep directory structure)
+results/*
+!results/.gitkeep
+plots/*
+!plots/.gitkeep
+
+# External dependencies (exclude large downloads)
+DETM*
+!DETM.py
+autoencoding_vi_for_topic_models*
+BERTopic*
+!BERTopic.py
+FASTopic*
+!FASTopic.py
+DLTM*
+!DLTM.R
+DETM-master/
+DLTM-master/
+WDM package/
+
+# LaTeX and document outputs
+*bst
+*aux
+*listing
+*log
+*out
+*blg
+*fls
+*fdb_latexmk
+*synctex.gz
+*bbl
+*_R2*.pdf
+*R2*
+plots_aos/*
+
+# Office documents
+*.ppt
+*.pptx
+*.xlsx
+*.xls
+*.bib
+
+# Text files (keep essential ones)
+*.txt
+!pre_analysis/HighFreqWords.txt
+
+# Development artifacts
+results_previous/*
+2nd_revision/*
+.vscode/*
+
+# History files
+.Rhistory
+.Rapp.history
+
+# Session Data files
+.RData
+.RDataTmp
+
+# User-specific files
+.Ruserdata
+
+# Example code in package build process
+*-Ex.R
+
+# Output files from R CMD build
+/*.tar.gz
+
+# Output files from R CMD check
+/*.Rcheck/
+
+# RStudio files
+.Rproj.user/
+
+# produced vignettes
+vignettes/*.html
+vignettes/*.pdf
+
+# OAuth2 token, see https://github.com/hadley/httr/releases/tag/v0.3
+.httr-oauth
+
+# knitr and R markdown default cache directories
+*_cache/
+/cache/
+
+# Temporary files created by R markdown
+*.utf8.md
+*.knit.md
+
+# R Environment Variables
+.Renviron
+
+# pkgdown site
+docs/
+
+# translation temp files
+po/*~
+
+# RStudio Connect folder
+rsconnect/

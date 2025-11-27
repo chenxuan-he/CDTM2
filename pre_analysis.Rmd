@@ -1,0 +1,388 @@
+---
+title: "Pre-Analysis"
+output: html_document
+date: "`r Sys.Date()`"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 8,
+  fig.height = 6,
+  fig.align = "center"
+)
+```
+
+This document presents the pre-analysis of our dataset, which is organized into three main components: data acquisition, data preprocessing, and descriptive analysis.
+
+- **Data acquisition**: This section covers the acquisition of the raw data from the Web of Science and the computer science conferences, including publication counts and impact factor trends.
+- **Data preprocessing**: This section covers raw data cleaning and BERT-based filtering to ensure data quality and relevance.
+- **Descriptive analysis**: This section provides exploratory analysis of the data, including study motivation, similarity analysis between journal and conference publications, and statistical tests for keyword presence across different sources.
+
+# Data Acquisition
+
+This section describes the data collection process and provides information about publication counts and impact factor trends for the journals and conferences included in our analysis.
+
+## Publication counts and impact factor trends
+
+We obtained publication counts and impact factor trends from Web of Science (https://www.webofscience.com/wos/alldb/basic-search) and publication counts for computer science conferences from their respective conference websites.
+
+For the publication counts, please refer to the `pre_analysis/publication_counts.csv` file.
+For the impact factor trends, please refer to the `pre_analysis/publication_impact_factor_trends.csv` file.
+
+For the visualizations, please refer to the `pre_analysis/publication_counts.py` and `pre_analysis/publication_impact_factor_trends.py` files.
+
+# Data-Preprocessing
+
+The raw data is provided in the `data_raw.csv` file. Our preprocessing pipeline consists of three main steps: raw data cleaning, phrase-level text segmentation, and BERT-based filtering.
+
+For phrase-level segmentation, we employ the technique developed by Deng et al. (2016), which is implemented using C++ code. Since this implementation is not publicly available, we provide the preprocessed data in the files `data_cut_journal.csv` and `data_cut_conf_filtered_by_bert.csv`. These processed datasets are ready for subsequent topic modeling analysis.
+
+## Raw data cleaning
+
+This section performs comprehensive text preprocessing on the raw abstracts, including cleaning, stemming, and preparation for phrase-level segmentation using the WDM technique from Deng et al. (2016).
+
+```{r load-libraries-raw, message=FALSE, warning=FALSE}
+# Load required libraries for text processing
+library(stringr)
+library(tm)
+```
+
+```{r read-raw-data}
+# Load the raw dataset
+data <- read.csv("data_raw.csv")
+```
+
+```{r remove-non-english}
+# Remove non-English characters and normalize text formatting
+documents <- str_replace_all(data$abstract, "[^[:graph:]]", " ")
+documents <- str_replace_all(data$abstract, "[[:punct:]]", " ")
+documents <- gsub("[^[:alpha:]///' ]", " ", documents)
+documents <- tolower(documents)
+```
+
+```{r stemming-plural}
+# Convert plural forms to singular forms for consistency
+documents <- str_replace_all(documents, "(?<=[^aeiou])ies\\b", "y")
+documents <- str_replace_all(documents, "(?<=[aeiou]y)s\\b|(?<=[sxzh])es\\b|(?<=[^sxzh])s\\b", "")
+```
+
+```{r remove-stopwords}
+# Remove common stop words and domain-specific high-frequency words
+customstopwords <- readLines("pre_analysis/HighFreqWords.txt")
+documents <- lapply(documents, removeWords, unique(c(stopwords("en"), customstopwords)))
+
+# Clean up extra whitespace
+documents <- sapply(documents, stripWhitespace)
+documents <- gsub("^\\s+|\\s+$", "", documents)
+```
+
+```{r manual-replacements}
+# Manual term standardization for domain-specific terms
+documents <- str_replace_all(documents, "testing", "test")
+documents <- str_replace_all(documents, "hypothese", "hypothesis")
+documents <- str_replace_all(documents, "hypothesi", "hypothesis")
+documents <- str_replace_all(documents, "baye", "bayesian")
+documents <- str_replace_all(documents, "bayessian", "bayesian")
+documents <- str_replace_all(documents, "infectiou", "infectious")
+documents <- str_replace_all(documents, "confidence interval ci", "ci")
+documents <- str_replace_all(documents, "confidence interval", "ci")
+documents <- str_replace_all(documents, "non parametric", "nonparametric")
+documents <- str_replace_all(documents, "false discovery rate fdr", "fdr")
+documents <- str_replace_all(documents, "false discovery rate", "fdr")
+documents <- str_replace_all(documents, "gaussian process gp", "gp")
+documents <- str_replace_all(documents, "gaussian process", "gp")
+```
+
+```{r export-for-wdm, eval=FALSE}
+# Update dataset with processed abstracts
+data$abstract <- documents
+
+# Export processed abstracts for WDM package segmentation
+writeLines(data$abstract, "WDM package/abstracts.txt")
+
+# Note: The WDM package C++ implementation should be executed here to perform phrase segmentation
+# This step requires the proprietary C++ code from Deng et al. (2016)
+# The output is saved in the file "WDM package/WDM_SegmentedText.txt"
+
+# Import the phrase-segmented results from WDM package
+data$abstract <- readLines("WDM package/WDM_SegmentedText.txt")
+write.csv(data, "data_cut.csv", row.names = FALSE)
+```
+
+## Filter data by BERT
+
+This section uses BERT embeddings to calculate semantic similarity between journal and conference papers, then selects the top 30% most similar conference papers for inclusion in the analysis.
+
+```{python load-python-libraries}
+import pandas as pd
+import numpy as np
+from gensim.models import KeyedVectors
+from transformers import BertTokenizer, BertModel
+import torch
+import matplotlib.pyplot as plt
+```
+
+```{python load-filter-data}
+# Load the processed dataset
+df = pd.read_csv("data_cut.csv")
+
+# Filter journal data from 2020 onwards and all conference data
+class_a_df = df[(df["class"] == 0) & (df["year"] >= 2020)]
+class_b_df = df[df["class"] == 1]
+
+# Determine the number of top conference papers to select (30% of total)
+top_50_percent = int(len(class_b_df) * 0.3)
+```
+
+```{python define-bert-functions}
+# Initialize BERT model and tokenizer for text encoding
+tokenizer = BertTokenizer.from_pretrained("bert-base-uncased")
+model = BertModel.from_pretrained("bert-base-uncased")
+
+def bert_encode(texts, batch_size=32):
+    """Encode text documents using BERT model to generate embeddings"""
+    model.eval()
+    embeddings = []
+    for i in range(0, len(texts), batch_size):
+        batch = texts[i:i+batch_size]
+        inputs = tokenizer(
+            batch.tolist(),
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=128
+        )
+        with torch.no_grad():
+            outputs = model(**inputs)
+        embeddings.append(outputs.last_hidden_state.mean(dim=1).numpy())
+    return np.concatenate(embeddings)
+
+def cosine_similarity(a, b):
+    """Calculate cosine similarity between two vectors"""
+    dot_product = np.dot(a, b)
+    norm_a = np.linalg.norm(a)
+    norm_b = np.linalg.norm(b)
+    return dot_product / (norm_a * norm_b)
+
+def cosine_similarity_matrix_vector(matrix, vector):
+    """Calculate cosine similarity between each row of a matrix and a reference vector"""
+    dot_products = np.dot(matrix, vector)
+    matrix_norms = np.linalg.norm(matrix, axis=1)
+    vector_norm = np.linalg.norm(vector)
+    epsilon = 1e-8
+    return dot_products / (matrix_norms * vector_norm + epsilon)
+```
+
+```{python bert-encoding, cache=TRUE}
+# Generate BERT embeddings for journal and conference paper titles
+class_a_bert = bert_encode(class_a_df["title"])
+class_b_bert = bert_encode(class_b_df["title"])
+
+# Compute the mean embedding vector for all journal papers
+mean_class_a_bert = np.mean(class_a_bert, axis=0)
+```
+
+```{python calculate-similarities, cache=TRUE}
+# Compute mean embedding vectors for each journal source
+mean_class_a_aos = np.mean(class_a_bert[class_a_df["source"]=="AOS"], axis=0)
+mean_class_a_jasa = np.mean(class_a_bert[class_a_df["source"]=="JASA"], axis=0)
+mean_class_a_bka = np.mean(class_a_bert[class_a_df["source"]=="BKA"], axis=0)
+mean_class_a_jrssb = np.mean(class_a_bert[class_a_df["source"]=="JRSSB"], axis=0)
+
+# Calculate pairwise cosine similarities between journal sources
+aos_jasa = cosine_similarity(mean_class_a_aos, mean_class_a_jasa)
+aos_bka = cosine_similarity(mean_class_a_aos, mean_class_a_bka)
+aos_jrssb = cosine_similarity(mean_class_a_aos, mean_class_a_jrssb)
+jasa_bka = cosine_similarity(mean_class_a_jasa, mean_class_a_bka)
+jasa_jrssb = cosine_similarity(mean_class_a_jasa, mean_class_a_jrssb)
+bka_jrssb = cosine_similarity(mean_class_a_bka, mean_class_a_jrssb)
+
+# Calculate similarity between journal sources and conference papers
+mean_class_b_all = np.mean(class_b_bert, axis=0)
+bka_conf = cosine_similarity(mean_class_a_bka, mean_class_b_all)
+jasa_conf = cosine_similarity(mean_class_a_jasa, mean_class_b_all)
+```
+
+```{python similarity-distribution, cache=TRUE}
+# Calculate cosine similarity between mean journal vector and each conference paper
+bert_similarities = cosine_similarity_matrix_vector(class_b_bert, mean_class_a_bert)
+
+# Calculate similarities for journal-to-journal comparison
+bert_similarities_a2a = cosine_similarity_matrix_vector(class_a_bert, mean_class_a_bert)
+similar_aos2jasa = cosine_similarity_matrix_vector(class_a_bert[class_a_df["source"]=="AOS"], mean_class_a_jasa)
+
+def summarize_array(arr):
+    """Calculate comprehensive summary statistics for an array"""
+    return {
+        "min": np.min(arr),
+        "25%": np.quantile(arr, 0.25),
+        "median": np.median(arr),
+        "75%": np.quantile(arr, 0.75),
+        "max": np.max(arr),
+        "mean": np.mean(arr),
+        "std": np.std(arr),
+        "var": np.var(arr),
+    }
+
+# Generate summary statistics for conference-journal similarities
+summary = summarize_array(bert_similarities)
+```
+
+```{python plot-similarity-histogram, fig.cap="Distribution of BERT similarities between conference papers and journal papers"}
+# Calculate the 30% upper bound threshold for paper selection
+upper_bound_30_percent = np.percentile(bert_similarities, 70)
+
+# Create histogram visualization of similarity distribution
+plt.figure(figsize=(6, 4))
+plt.hist(bert_similarities, bins=40, alpha=0.7, color='grey', edgecolor='black')
+
+# Add threshold line to indicate selection criteria
+plt.axvline(upper_bound_30_percent, color='red', linestyle='dashed', linewidth=2, 
+           label=f'30% Upper Bound: {upper_bound_30_percent:.2f}')
+
+# Format and save the plot
+plt.xlabel('Similarities')
+plt.ylabel('Frequency')
+plt.legend()
+plt.savefig('motivation_similarity_distribution.pdf', format='pdf')
+plt.show()
+```
+
+```{python select-top-conferences}
+# Select the top 30% of conference papers based on similarity scores
+bert_top_indices = np.argsort(bert_similarities)[-top_50_percent:]
+bert_results = class_b_df.iloc[bert_top_indices]
+
+# Display summary statistics for selected papers
+selected_similarities = np.sort(bert_similarities)[-top_50_percent:]
+print(f"Selected {len(bert_results)} conference papers out of {len(class_b_df)} total")
+print(f"Similarity range: {selected_similarities[0]:.4f} to {selected_similarities[-1]:.4f}")
+```
+
+```{python export-samples}
+# Export BERT-filtered results to CSV
+bert_results.to_csv("data_bert.csv", index=False)
+print("BERT-filtered results saved to data_bert.csv")
+
+# Create representative sample datasets for validation (5% of each category)
+np.random.seed(0)
+
+# Sample from selected conference papers
+n_1 = int(round(bert_results.shape[0] * 0.05))
+sample_df_bert = bert_results.sample(n=n_1, axis=0)
+sample_df_bert.to_csv("sample_conference_selected_in.csv", index=False)
+
+# Sample from excluded conference papers
+bert_top_indices_removed = np.argsort(bert_similarities)[:(len(class_b_df)-top_50_percent)]
+bert_results_removed = class_b_df.iloc[bert_top_indices_removed]
+n_2 = int(round(bert_results_removed.shape[0] * 0.05))
+sample_df_bert_removed = bert_results_removed.sample(n=n_2, axis=0)
+sample_df_bert_removed.to_csv("sample_conference_removed_out.csv", index=False)
+
+# Sample from journal papers
+journals = df[(df["class"] == 0)]
+n_3 = int(round(journals.shape[0] * 0.05))
+sample_df_journal = journals.sample(n=n_3, axis=0)
+sample_df_journal.to_csv("sample_journal.csv", index=False)
+
+print("Representative sample datasets created for validation")
+```
+
+# Descriptive Analysis
+
+This section performs descriptive analysis of the combined dataset, including chi-square tests to examine keyword presence across different sources and author counts. The analysis focuses on understanding the characteristics and patterns within our processed dataset.
+
+## Chi-square test
+
+This section tests whether the presence of specific keywords (e.g., "high dimensional") differs significantly across different sources and author counts using chi-square tests.
+
+```{r load-libraries-analysis, message=FALSE, warning=FALSE}
+# Load required packages for statistical analysis
+library(stringr)
+library(NLP)
+library(tm)
+library(readxl)
+library(Matrix)
+library(Rcpp)
+library(numDeriv)
+library(Rcgmin)
+library(doSNOW)
+library(dplyr)
+source("CDTMfunctions.R")
+```
+
+```{r load-combined-data}
+# Load the processed journal and conference datasets
+data1 <- read.csv("data_cut_journal.csv")
+data2 <- read.csv("data_cut_conf_filtered_by_bert.csv")
+data <- rbind(data1, data2)
+
+# Calculate the number of authors per paper
+A <- str_count(data$author, "and")
+B <- str_count(data$author, ";")
+data$N_author <- 1 + A + B
+```
+
+```{r preprocess-combined}
+# Preprocess the combined dataset for topic modeling analysis
+source("CDTMpreprocess.R")
+lower.thresh <- 20
+covariates_name <- c("source", "N_author")
+data$Time_slices <- data$year - 1980
+time_slices <- "Time_slices"
+
+# Transform data into format suitable for topic modeling
+out <- data_preprocess(data,
+                       covariates_name = covariates_name,
+                       text_name = "abstract", 
+                       time_slices = time_slices,
+                       split_by = "\\|", 
+                       word.lower.thresh = lower.thresh)
+```
+
+```{r chi-square-test}
+# Test for presence of specific keywords across different sources
+words <- "high dimensional"  # Can be expanded to test multiple keywords
+V <- length(out$vocab)
+D <- dim(out$meta)[1]
+ind <- which(out$vocab == words)
+
+# Create metadata with keyword presence indicator
+metas <- out$meta[2:3]
+metas$ex <- 0
+
+# Identify papers that contain the target keyword
+for (ii in 1:D) {
+  if(sum(ind == out$documents[[ii]][1,]) >= 1){
+    metas$ex[ii] <- 1
+  }
+}
+
+# Perform chi-square tests for different groupings
+pvalues <- c(0, 0, 0)
+
+# Test 1: Chi-square test across all publication sources
+li <- metas %>% group_by(source) %>% summarise(n1=sum(ex), n0=sum(1-ex))
+pvalues[1] <- chisq.test(li[1:7, 2:3])$p.value
+
+# Test 2: Chi-square test between journal groups (AOS, JASA, JRSSB vs others)
+li2 <- rbind(
+  colSums(select(li[c(1,4,7),], where(is.numeric)), na.rm = TRUE),
+  colSums(select(li[c(2,3,5,6),], where(is.numeric)), na.rm = TRUE)
+)
+pvalues[2] <- chisq.test(li2[1:2, 1:2])$p.value
+
+# Test 3: Chi-square test by number of authors
+metas$N_author[which(metas$N_author >= 2)] <- ">2"
+li <- metas %>% group_by(N_author) %>% summarise(n1=sum(ex), n0=sum(1-ex))
+pvalues[3] <- chisq.test(li[1:2, 2:3])$p.value
+
+# Display test results
+cat("Chi-square test p-values:\n")
+cat("1. Across all sources:", pvalues[1], "\n")
+cat("2. Between journal groups:", pvalues[2], "\n")
+cat("3. By number of authors:", pvalues[3], "\n")
+```
